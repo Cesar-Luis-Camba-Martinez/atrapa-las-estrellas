@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Atrapa las Estrellas</title>
+<script src="https://www.youtube.com/game_api/v1"></script>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0b0f2a; touch-action: none; user-select: none; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+(function () {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const YT = window.ytgame || null;
+
+  let W = 0, H = 0;
+  function resize() {
+    W = canvas.width = window.innerWidth;
+    H = canvas.height = window.innerHeight;
+  }
+  resize();
+  window.addEventListener('resize', resize);
+
+  const player = { x: 0, y: 0, w: 110, h: 16 };
+  const keys = { left: false, right: false };
+  let state = 'menu'; // menu | playing | paused | over
+  let score = 0, lives = 3, best = 0, level = 1, speed = 2;
+  let items = [];
+  let spawnTimer = 0;
+  let firstFrameSent = false;
+
+  function reset() {
+    score = 0; lives = 3; level = 1; speed = 2;
+    items = []; spawnTimer = 0;
+    player.x = W / 2 - player.w / 2;
+  }
+
+  function start() { reset(); state = 'playing'; }
+
+  // ---- SDK de Playables: guardado, puntajes y pausa ----
+  function loadBest() {
+    if (!YT) return;
+    try {
+      YT.game.loadData().then(function (raw) {
+        try { best = (JSON.parse(raw || '{}').best) || 0; } catch (e) {}
+      }).catch(function () {});
+    } catch (e) {}
+  }
+
+  function saveBest() {
+    if (!YT) return;
+    try {
+      const p = YT.game.saveData(JSON.stringify({ best: best }));
+      if (p && p.catch) p.catch(function () {});
+    } catch (e) {}
+  }
+
+  function sendScore() {
+    if (!YT) return;
+    try { YT.engagement.sendScore({ value: score }); } catch (e) {}
+  }
+
+  if (YT) {
+    try {
+      YT.system.onPause(function () {
+        if (state === 'playing') state = 'paused';
+        saveBest();
+      });
+      YT.system.onResume(function () { /* el jugador reanuda con un toque */ });
+    } catch (e) {}
+  }
+
+  // ---- Lógica del juego ----
+  function spawn() {
+    const r = 14 + Math.random() * 8;
+    items.push({
+      x: r + Math.random() * (W - 2 * r),
+      y: -r,
+      r: r,
+      bomb: Math.random() < 0.3,
+      v: Math.random() * 1.5,
+      dead: false
+    });
+  }
+
+  function gameOver() {
+    state = 'over';
+    if (score > best) best = score;
+    saveBest();
+    sendScore();
+  }
+
+  function update(dt) {
+    if (state !== 'playing') return;
+    player.y = H - 80;
+
+    if (keys.left) player.x -= 9 * dt;
+    if (keys.right) player.x += 9 * dt;
+    player.x = Math.max(0, Math.min(W - player.w, player.x));
+
+    spawnTimer -= dt;
+    if (spawnTimer <= 0) {
+      spawn();
+      spawnTimer = Math.max(20, 70 - level * 5) * (0.6 + Math.random() * 0.8);
+    }
+
+    for (const it of items) {
+      it.y += (speed + it.v) * dt;
+      const hitY = it.y + it.r >= player.y && it.y - it.r <= player.y + player.h;
+      const hitX = it.x >= player.x - it.r && it.x <= player.x + player.w + it.r;
+      if (hitY && hitX) {
+        it.dead = true;
+        if (it.bomb) {
+          lives--;
+          if (lives <= 0) { gameOver(); return; }
+        } else {
+          score++;
+          if (score >= level * 10) { level++; speed += 0.6; }
+        }
+      } else if (it.y - it.r > H) {
+        it.dead = true;
+      }
+    }
+    items = items.filter(function (it) { return !it.dead; });
+  }
+
+  // ---- Dibujo ----
+  function drawStar(x, y, r) {
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = -Math.PI / 2 + i * Math.PI / 5;
+      const rad = i % 2 === 0 ? r : r * 0.45;
+      ctx.lineTo(x + Math.cos(a) * rad, y + Math.sin(a) * rad);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#ffd54a';
+    ctx.fill();
+  }
+
+  function drawBomb(x, y, r) {
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = '#ff4d6d';
+    ctx.fill();
+    ctx.strokeStyle = '#ffd1dc';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x, y - r);
+    ctx.lineTo(x + r * 0.5, y - r - 8);
+    ctx.stroke();
+  }
+
+  function text(str, x, y, size, color, align) {
+    ctx.font = 'bold ' + size + 'px system-ui, sans-serif';
+    ctx.fillStyle = color || '#ffffff';
+    ctx.textAlign = align || 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(str, x, y);
+  }
+
+  function panel(title, lines) {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+    ctx.fillRect(0, 0, W, H);
+    text(title, W / 2, H * 0.36, 42, '#ffd54a');
+    lines.forEach(function (line, i) {
+      text(line, W / 2, H * 0.36 + 56 + i * 30, 18, '#ffffff');
+    });
+  }
+
+  function draw() {
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, '#0b0f2a');
+    g.addColorStop(1, '#241b4d');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.fillStyle = '#4fd1ff';
+    ctx.fillRect(player.x, H - 80, player.w, player.h);
+
+    for (const it of items) {
+      if (it.bomb) drawBomb(it.x, it.y, it.r);
+      else drawStar(it.x, it.y, it.r);
+    }
+
+    if (state === 'playing' || state === 'paused') {
+      text('Puntos: ' + score, 16, 24, 20, '#ffffff', 'left');
+      text('Mejor: ' + best, 16, 50, 16, '#cfd8ff', 'left');
+      text('Nivel ' + level, W / 2, 24, 18, '#cfd8ff');
+      text('♥'.repeat(Math.max(0, lives)), W - 16, 24, 20, '#ff6b8a', 'right');
+    }
+
+    if (state === 'menu') {
+      panel('Atrapa las Estrellas', [
+        'Mueve el cesto con el mouse, el dedo o las flechas',
+        'Atrapa estrellas y evita las bombas',
+        'Toca para jugar'
+      ]);
+    } else if (state === 'paused') {
+      panel('Pausa', ['Toca o presiona P para continuar']);
+    } else if (state === 'over') {
+      panel('Fin del juego', [
+        'Puntos: ' + score,
+        'Mejor: ' + best,
+        'Toca para jugar de nuevo'
+      ]);
+    }
+  }
+
+  // ---- Controles ----
+  function moveTo(clientX) { player.x = clientX - player.w / 2; }
+
+  canvas.addEventListener('pointermove', function (e) {
+    if (state === 'playing') moveTo(e.clientX);
+  });
+
+  canvas.addEventListener('pointerdown', function (e) {
+    if (state === 'menu' || state === 'over') start();
+    else if (state === 'paused') state = 'playing';
+    else if (state === 'playing') moveTo(e.clientX);
+  });
+
+  window.addEventListener('keydown', function (e) {
+    if (e.key === 'ArrowLeft') keys.left = true;
+    if (e.key === 'ArrowRight') keys.right = true;
+    if (e.key === ' ' || e.key === 'Enter') {
+      e.preventDefault();
+      if (state === 'menu' || state === 'over') start();
+      else if (state === 'paused') state = 'playing';
+    }
+    if (e.key === 'p' || e.key === 'P' || e.key === 'Escape') {
+      if (state === 'playing') state = 'paused';
+      else if (state === 'paused') state = 'playing';
+    }
+  });
+
+  window.addEventListener('keyup', function (e) {
+    if (e.key === 'ArrowLeft') keys.left = false;
+    if (e.key === 'ArrowRight') keys.right = false;
+  });
+
+  // ---- Bucle principal ----
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(40, now - last) / 16.67;
+    last = now;
+    update(dt);
+    draw();
+
+    if (!firstFrameSent) {
+      firstFrameSent = true;
+      if (YT) {
+        try { YT.game.firstFrameReady(); } catch (e) {}
+        try { YT.game.gameReady(); } catch (e) {}
+      }
+    }
+    requestAnimationFrame(frame);
+  }
+
+  reset();
+  loadBest();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
